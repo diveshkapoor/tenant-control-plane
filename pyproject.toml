@@ -1,0 +1,178 @@
+[project]
+name = "tenant-control-plane"
+version = "0.1.0"
+description = "Multi-tenant provisioning control plane: HTTP API, transactional outbox, and an async worker simulator."
+requires-python = ">=3.12"
+readme = "README.md"
+license = { text = "MIT" }
+
+dependencies = [
+    "fastapi==0.165.0",
+    "uvicorn[standard]==0.54.0",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.3",
+    "asyncpg==0.32.0",
+    "aio-pika==10.2.3",
+    "structlog==26.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "pytest-cov==7.1.0",
+    "httpx==0.28.1",
+    "anyio==4.16.0",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+    "bandit==1.9.4",
+    "pip-audit==2.10.1",
+]
+
+[project.scripts]
+control-plane = "controlplane.__main__:main"
+worker-simulator = "worker.__main__:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"*" = ["*.sql"]
+
+# ---------------------------------------------------------------- formatting +
+# linting. Ruff is used for BOTH (`ruff format` + `ruff check`) so there is one
+# tool, one config, and no disagreement between formatter and linter.
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",    # pycodestyle
+    "F",         # pyflakes
+    "I",         # isort
+    "N",         # pep8-naming
+    "UP",        # pyupgrade
+    "B",         # flake8-bugbear
+    "C4",        # comprehensions
+    "SIM",       # flake8-simplify
+    "ASYNC",     # flake8-async
+    "RUF",       # ruff-specific
+    "S",         # flake8-bandit (overlaps bandit; cheap to keep in the linter)
+    "PT",        # flake8-pytest-style
+    "TID",       # tidy imports
+    "DTZ",       # naive-datetime guard: timestamps must be tz-aware
+]
+ignore = [
+    "E501",    # line length is enforced by the formatter
+    "B008",    # FastAPI's Depends(...) in defaults is the documented idiom
+    "S101",    # asserts are the point in tests
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S105", "S106", "S311"]
+"scripts/*" = ["S311", "T201"]  # printing is the point of a demo script
+"src/worker/*" = ["S311"]       # random is for simulation, not cryptography
+
+# N818 wants every exception class to end in "Error". These classes are named
+# after the published error codes instead -- TenantNotFound <-> tenant_not_found
+# -- and that one-to-one mapping is worth more than the suffix convention.
+"src/controlplane/domain/errors.py" = ["N818"]
+
+# S608 flags SQL built with an f-string. In these two modules the only
+# interpolated values are the module-level column-list constants at the top of
+# each file (_COLUMNS, _VIEW_COLUMNS, _VIEW_FROM). Every actual value is a bound
+# parameter -- $1, $2 -- so no caller input is ever concatenated into a query.
+# Worth re-checking by hand if either file grows a new query.
+"src/controlplane/repo/tenants.py" = ["S608"]
+"src/controlplane/repo/tasks.py" = ["S608"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+# ---------------------------------------------------------------- type checking
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+packages = ["contracts", "controlplane", "worker"]
+strict = true
+warn_unreachable = true
+disallow_any_generics = true
+no_implicit_reexport = true
+show_error_codes = true
+
+[[tool.mypy.overrides]]
+module = ["aio_pika.*", "asyncpg.*"]
+ignore_missing_imports = true
+
+# ---------------------------------------------------------------- tests
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers --strict-config"
+markers = [
+    "unit: pure, no I/O, milliseconds",
+    "integration: needs Postgres; broker is in-memory",
+    "e2e: needs Postgres AND RabbitMQ; drives real processes",
+]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["src"]
+branch = true
+omit = ["*/__main__.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "\\.\\.\\.",
+]
+
+# ---------------------------------------------------------------- security scan
+#
+# Two scanners run, and they overlap on purpose:
+#
+#   ruff's "S" rules ARE bandit's checks, but ruff applies them with per-file
+#   scope (see per-file-ignores above), so a suppression is confined to the one
+#   module where it was justified.
+#
+#   bandit itself runs as a second opinion over the whole tree. Its config
+#   cannot express per-file skips, so the five checks below -- the ones ruff
+#   already suppresses with tighter scope -- are skipped here rather than
+#   suppressed one line at a time in two different syntaxes. Everything bandit
+#   is actually useful for (hardcoded credentials, weak hashes, shell=True,
+#   unsafe deserialisation, insecure temp files, bad TLS) stays switched on.
+#
+# pip-audit is the third gate and checks the dependency tree, not the code.
+[tool.bandit]
+exclude_dirs = ["tests", ".venv", "build"]
+skips = [
+    # assert_used. The asserts in this codebase document invariants that the
+    # database has already guaranteed -- "a successful INSERT ... RETURNING
+    # yields a row" -- rather than validating input. No security decision rests
+    # on one.
+    "B101",
+    # hardcoded_bind_all_interfaces. 0.0.0.0 is the only useful default inside a
+    # container; what is reachable from outside is the orchestrator's decision.
+    "B104",
+    # urllib_urlopen. Only in the demo scripts, against a URL that comes from
+    # this project's own configuration, not from user input.
+    "B310",
+    # random. The worker simulator and the retry jitter both want cheap
+    # pseudo-randomness. Neither picks secrets.
+    "B311",
+    # hardcoded_sql_expressions. The only values interpolated into SQL are the
+    # module-level column-list constants in repo/tenants.py and repo/tasks.py;
+    # every caller-supplied value is a bound parameter.
+    "B608",
+]
