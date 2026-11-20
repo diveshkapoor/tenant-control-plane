@@ -1,0 +1,150 @@
+# The whole system, bootable with `make up`.
+#
+# Two stacks share this file:
+#
+#   default profile -- postgres, rabbitmq, control-plane, worker
+#   "test" profile  -- postgres-test, rabbitmq-test, tests
+#
+# The test stack has its own database and its own broker. That is deliberate:
+# `make test` then works whether or not `make up` is running, and the
+# end-to-end tests cannot have their messages stolen by a worker left running
+# from a demo. The test dependencies hold no volumes, so every run starts clean.
+#
+# Every credential below is a throwaway local value for a container reachable
+# only from this compose network. Nothing here is a secret, and nothing in the
+# repository is: a deployed environment supplies these as environment variables
+# from its own secret store.
+
+name: tenant-control-plane
+
+x-postgres-env: &postgres-env
+  POSTGRES_USER: controlplane
+  POSTGRES_PASSWORD: controlplane
+  POSTGRES_INITDB_ARGS: "--encoding=UTF8"
+
+x-postgres-healthcheck: &postgres-healthcheck
+  test: ["CMD-SHELL", "pg_isready --username=controlplane --dbname=$${POSTGRES_DB}"]
+  interval: 2s
+  timeout: 3s
+  retries: 30
+  start_period: 5s
+
+x-rabbitmq-healthcheck: &rabbitmq-healthcheck
+  # check_running is the cheap "is the node up" probe; check_port_connectivity
+  # confirms the AMQP listener is actually accepting connections, which is what
+  # the application needs and what the node reports slightly later.
+  test: ["CMD-SHELL", "rabbitmq-diagnostics --quiet check_running && rabbitmq-diagnostics --quiet check_port_connectivity"]
+  interval: 3s
+  timeout: 10s
+  retries: 30
+  start_period: 10s
+
+services:
+  # ---------------------------------------------------------------- dependencies
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      <<: *postgres-env
+      POSTGRES_DB: controlplane
+    healthcheck: *postgres-healthcheck
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    hostname: rabbitmq
+    healthcheck: *rabbitmq-healthcheck
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      # Management UI and HTTP API, used by scripts/publish_raw.sh.
+      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+
+  # ---------------------------------------------------------------- application
+  control-plane:
+    build:
+      context: .
+      target: runtime
+    environment:
+      CP_DATABASE_URL: postgresql://controlplane:controlplane@postgres:5432/controlplane
+      CP_BROKER_URL: amqp://guest:guest@rabbitmq:5672/
+      CP_HTTP_PORT: "8080"
+      CP_LOG_LEVEL: "${CP_LOG_LEVEL:-INFO}"
+      CP_LOG_JSON: "${CP_LOG_JSON:-true}"
+      CP_MIGRATE_ON_START: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    ports:
+      - "${API_PORT:-8080}:8080"
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      target: runtime
+    command: ["python", "-m", "worker"]
+    environment:
+      WORKER_BROKER_URL: amqp://guest:guest@rabbitmq:5672/
+      WORKER_CONCURRENCY: "${WORKER_CONCURRENCY:-8}"
+      # Every knob the simulator takes is overridable from the shell, so a
+      # failure scenario is one command:
+      #   WORKER_FAIL_RATE=1 docker compose up -d --force-recreate worker
+      WORKER_FAIL_RATE: "${WORKER_FAIL_RATE:-0}"
+      WORKER_MIN_DELAY_MS: "${WORKER_MIN_DELAY_MS:-250}"
+      WORKER_MAX_DELAY_MS: "${WORKER_MAX_DELAY_MS:-1500}"
+      WORKER_DUPLICATE_RATE: "${WORKER_DUPLICATE_RATE:-0}"
+      WORKER_OUT_OF_ORDER_RATE: "${WORKER_OUT_OF_ORDER_RATE:-0}"
+      WORKER_DROP_IN_PROGRESS_RATE: "${WORKER_DROP_IN_PROGRESS_RATE:-0}"
+      WORKER_SEED: "${WORKER_SEED:-}"
+      WORKER_LOG_JSON: "${CP_LOG_JSON:-true}"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      # Not required for correctness -- the worker would simply wait on an empty
+      # queue -- but it keeps the startup logs in a sensible order.
+      control-plane:
+        condition: service_started
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------- test stack
+  postgres-test:
+    image: postgres:16-alpine
+    profiles: ["test"]
+    environment:
+      <<: *postgres-env
+      POSTGRES_DB: controlplane_test
+    healthcheck: *postgres-healthcheck
+    # No volume: a fresh database every run, and nothing to clean up afterwards.
+    tmpfs:
+      - /var/lib/postgresql/data
+
+  rabbitmq-test:
+    image: rabbitmq:4-management-alpine
+    profiles: ["test"]
+    hostname: rabbitmq-test
+    healthcheck: *rabbitmq-healthcheck
+
+  tests:
+    build:
+      context: .
+      target: test
+    profiles: ["test"]
+    environment:
+      CP_TEST_DATABASE_URL: postgresql://controlplane:controlplane@postgres-test:5432/controlplane_test
+      CP_BROKER_URL: amqp://guest:guest@rabbitmq-test:5672/
+      CP_LOG_JSON: "false"
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      rabbitmq-test:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
