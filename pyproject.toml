@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Multi-tenant provisioning control plane: HTTP API, transactional outbox, and an async worker simulator."
 requires-python = ">=3.12"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 
 dependencies = [
     "fastapi==0.165.0",
@@ -34,7 +35,7 @@ control-plane = "controlplane.__main__:main"
 worker-simulator = "worker.__main__:main"
 
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
