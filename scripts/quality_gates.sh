@@ -39,10 +39,18 @@ gate "lint (ruff check)" "$PY" -m ruff check .
 # 3. Static analysis / type checking.
 gate "types (mypy --strict)" "$PY" -m mypy
 
-# 4. Security scanners. Bandit reads the code; pip-audit reads the dependency
-#    tree against the Python advisory database.
+# 4. Security scanners. Bandit reads the code; pip-audit reads the installed
+#    dependency tree against the Python advisory database.
+#
+#    --skip-editable skips this project's own distribution, which is installed
+#    editable and is not on PyPI, so there is nothing to look it up against.
+#
+#    --strict is deliberately NOT passed. It means "fail if any dependency was
+#    skipped", which would fail on our own package forever. Dropping it loses
+#    only that signal: pip-audit still exits non-zero whenever it finds an
+#    actual vulnerability, which is what this gate is for.
 gate "security (bandit)" "$PY" -m bandit --configfile pyproject.toml --recursive src scripts --quiet
-gate "security (pip-audit)" "$PY" -m pip_audit --strict --progress-spinner off
+gate "security (pip-audit)" "$PY" -m pip_audit --skip-editable --progress-spinner off
 
 # 5. The test suite, with coverage.
 gate "tests (pytest)" "$PY" -m pytest --cov --cov-report=term-missing --cov-fail-under=90

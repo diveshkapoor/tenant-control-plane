@@ -975,7 +975,7 @@ One command, six gates, in the order that fails fastest first:
 | Linter | `ruff check` — pycodestyle, pyflakes, isort, bugbear, pyupgrade, flake8-bandit, flake8-async, pytest-style, naive-datetime guard |
 | Static analysis | `mypy --strict` — zero errors across 38 files |
 | Security (code) | `bandit` |
-| Security (dependencies) | `pip-audit --strict` |
+| Security (dependencies) | `pip-audit` |
 | Tests + coverage | `pytest --cov --cov-fail-under=90` |
 
 ```bash
@@ -985,7 +985,10 @@ make fmt   # apply the formatter and the safe lint fixes
 `ruff`'s `S` rules *are* bandit's checks, so they overlap on purpose: ruff
 applies them with per-file scope, which keeps a suppression confined to the one
 module where it was justified, while bandit runs over the whole tree as a second
-opinion. Every suppression in [`pyproject.toml`](pyproject.toml) carries the reason it
+opinion. `pip-audit` runs with `--skip-editable` so it does not try to look this
+project up on PyPI, and without `--strict` — which would mean "fail if anything
+was skipped", i.e. fail on our own package forever. It still exits non-zero on
+any real vulnerability, which is what the gate is for. Every suppression in [`pyproject.toml`](pyproject.toml) carries the reason it
 exists, and they are worth reading rather than taking on trust: the SQL-injection
 warnings are scoped to the two repository modules whose queries interpolate only
 module-level column constants, and the exception-naming rule is waived because
