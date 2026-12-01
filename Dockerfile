@@ -52,7 +52,7 @@ FROM base AS runtime
 
 COPY --from=dependencies /opt/venv /opt/venv
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml ./
 COPY src ./src
 
 # Install the project itself (not its dependencies, which are already present)
@@ -80,7 +80,7 @@ FROM base AS test
 
 COPY --from=dev-dependencies /opt/venv /opt/venv
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml ./
 COPY src ./src
 COPY tests ./tests
 COPY scripts ./scripts

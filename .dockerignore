@@ -12,5 +12,3 @@ htmlcov
 .env
 .env.*
 !.env.example
-README.md
-docs/
